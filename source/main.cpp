@@ -19,7 +19,7 @@ namespace {
 constexpr int32_t default_window_width = 1280;
 constexpr int32_t default_window_height = 720;
 
-constexpr char default_window_title[] = "CG Lab #1 - Truncated Tetrahedron";
+constexpr char default_window_title[] = "CG Lab #2 - Camera and Lighting";
 
 GLFWwindow* glfw_window;
 
@@ -90,7 +90,7 @@ int main() {
 		const double time = glfwGetTime();
 
 		// GLFW собирает события клавиатуры и окна. ImGui начинает новый кадр,
-		// после чего update() меняет только углы поворота, тип проекции и UI.
+		// после чего update() меняет параметры сцены через UI и клавиатуру.
 		// В этой точке предыдущий кадр GPU ещё может читать uniform-буфер.
 		glfwPollEvents();
 		ImGui_ImplGlfw_NewFrame();
@@ -100,7 +100,7 @@ int main() {
 		ImGui::Render();
 
 		// prepare() ждёт fence прошлого кадра и получает изображение swapchain.
-		// Только после этого render() записывает новую MVP-матрицу в общий
+		// Только после этого render() записывает данные сцены в общий
 		// uniform-буфер и формирует команды рисования для текущего кадра.
 		graphics::internal::FrameData fd = graphics::internal::prepare();
 		application::render(fd);

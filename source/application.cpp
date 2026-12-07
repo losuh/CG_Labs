@@ -1,6 +1,7 @@
 #include "application.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -16,62 +17,92 @@ namespace application {
 namespace {
 
 constexpr float pi = 3.14159265358979323846f;
+constexpr float radians_per_degree = pi / 180.0f;
 
-// Одна вершина содержит три координаты и три компоненты цвета.
-// Порядок полей должен совпадать с атрибутами location 0 и 1 в шейдере
-// и с описанием входа графического конвейера ниже.
+using Vector3 = std::array<float, 3>;
+
 struct Vertex {
-	float position[3];
-	float color[3];
-};
-// Исходный правильный тетраэдр имеет вершины A(1,1,1), B(1,-1,-1),
-// C(-1,1,-1) и D(-1,-1,1). На каждом из шести рёбер взяты две точки
-// на расстоянии одной трети ребра от его концов: всего 12 вершин.
-// В паре AB/BA первая буква обозначает исходную вершину, от которой
-// отложена треть ребра. Цвет хранится рядом с координатами.
-const Vertex vertices[] = {
-	{{ 1.0f,  1.0f / 3.0f,  1.0f / 3.0f}, {0.20f, 0.70f, 0.90f}}, // AB
-	{{ 1.0f, -1.0f / 3.0f, -1.0f / 3.0f}, {0.85f, 0.35f, 0.80f}}, // BA
-	{{ 1.0f / 3.0f,  1.0f,  1.0f / 3.0f}, {0.95f, 0.55f, 0.20f}}, // AC
-	{{-1.0f / 3.0f,  1.0f, -1.0f / 3.0f}, {0.60f, 0.60f, 0.60f}}, // CA
-	{{ 1.0f / 3.0f,  1.0f / 3.0f,  1.0f}, {0.95f, 0.30f, 0.25f}}, // AD
-	{{-1.0f / 3.0f, -1.0f / 3.0f,  1.0f}, {0.60f, 0.60f, 0.60f}}, // DA
-	{{ 1.0f / 3.0f, -1.0f / 3.0f, -1.0f}, {0.50f, 0.35f, 0.90f}}, // BC
-	{{-1.0f / 3.0f,  1.0f / 3.0f, -1.0f}, {0.60f, 0.60f, 0.60f}}, // CB
-	{{ 1.0f / 3.0f, -1.0f, -1.0f / 3.0f}, {0.25f, 0.80f, 0.35f}}, // BD
-	{{-1.0f / 3.0f, -1.0f,  1.0f / 3.0f}, {0.60f, 0.60f, 0.60f}}, // DB
-	{{-1.0f,  1.0f / 3.0f, -1.0f / 3.0f}, {0.25f, 0.50f, 0.95f}}, // CD
-	{{-1.0f, -1.0f / 3.0f,  1.0f / 3.0f}, {0.90f, 0.75f, 0.20f}}, // DC
-};
-//*************************************************Индексы и грани*********************************************
-// Vulkan рисует треугольники, поэтому каждая из четырёх треугольных
-// граней занимает три индекса, а каждый шестиугольник разбит веером
-// на четыре треугольника. Итого: 4 + 4*4 = 20 треугольников, 60 индексов.
-// Обход всех треугольников направлен наружу и согласован с отсечением
-// обратных граней. В каждом веере первый индекс повторяется: flat
-// в шейдерах берёт цвет этой вершины без интерполяции по грани.
-const uint32_t indices[] = {
-	// Four triangular faces.
-	4, 0, 2,
-	8, 6, 1,
-	10, 3, 7,
-	11, 9, 5,
-
-	// Hexagon ABC: 0, 1, 6, 7, 3, 2.
-	0, 1, 6,  0, 6, 7,  0, 7, 3,  0, 3, 2,
-
-	// Hexagon BAD: 1, 0, 4, 5, 9, 8.
-	1, 0, 4,  1, 4, 5,  1, 5, 9,  1, 9, 8,
-
-	// Hexagon ACD: 2, 3, 10, 11, 5, 4.
-	2, 3, 10,  2, 10, 11,  2, 11, 5,  2, 5, 4,
-
-	// Hexagon BDC: 6, 8, 9, 11, 10, 7.
-	6, 8, 9,  6, 9, 11,  6, 11, 10,  6, 10, 7,
+	Vector3 position;
+	Vector3 normal;
 };
 
-static_assert(sizeof(vertices) / sizeof(vertices[0]) == 12);
-static_assert(sizeof(indices) / sizeof(indices[0]) == 60);
+// Две точки на каждом ребре исходного тетраэдра на расстоянии трети ребра от его концов.
+constexpr float third = 1.0f / 3.0f;
+constexpr Vector3 positions[] = {
+	{ 1.0f,  third,  third}, // AB
+	{ 1.0f, -third, -third}, // BA
+	{ third,  1.0f,  third}, // AC
+	{-third,  1.0f, -third}, // CA
+	{ third,  third,  1.0f}, // AD
+	{-third, -third,  1.0f}, // DA
+	{ third, -third, -1.0f}, // BC
+	{-third,  third, -1.0f}, // CB
+	{ third, -1.0f, -third}, // BD
+	{-third, -1.0f,  third}, // DB
+	{-1.0f,  third, -third}, // CD
+	{-1.0f, -third,  third}, // DC
+};
+
+struct Face {
+	uint32_t corner_count;
+	uint32_t corners[6];
+};
+
+// Обход углов каждой грани даёт внешнюю нормаль.
+constexpr Face faces[] = {
+	{3, {4, 0, 2}},
+	{3, {8, 6, 1}},
+	{3, {10, 3, 7}},
+	{3, {11, 9, 5}},
+	{6, {0, 1, 6, 7, 3, 2}},
+	{6, {1, 0, 4, 5, 9, 8}},
+	{6, {2, 3, 10, 11, 5, 4}},
+	{6, {6, 8, 9, 11, 10, 7}},
+};
+
+constexpr uint32_t mesh_index_count = 4 * 3 + 4 * 4 * 3;
+
+struct Mesh {
+	std::array<Vertex, 4 * 3 + 4 * 6> vertices;
+	std::array<uint32_t, mesh_index_count> indices;
+};
+
+Vector3 faceNormal(const Vector3& a, const Vector3& b, const Vector3& c) {
+	const Vector3 ab = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+	const Vector3 ac = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+	Vector3 normal = {
+		ab[1] * ac[2] - ab[2] * ac[1],
+		ab[2] * ac[0] - ab[0] * ac[2],
+		ab[0] * ac[1] - ab[1] * ac[0],
+	};
+	const float length = std::sqrt(
+		normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+	for (float& component : normal) {
+		component /= length;
+	}
+	return normal;
+}
+
+Mesh makeMesh() {
+	Mesh mesh{};
+	uint32_t vertex_count = 0;
+	uint32_t index_count = 0;
+	for (const Face& face : faces) {
+		const Vector3 normal = faceNormal(positions[face.corners[0]],
+			positions[face.corners[1]], positions[face.corners[2]]);
+		const uint32_t first = vertex_count;
+		// Смежные грани получают свои вершины, чтобы сохранить острые рёбра.
+		for (uint32_t corner = 0; corner < face.corner_count; ++corner) {
+			mesh.vertices[vertex_count++] = {positions[face.corners[corner]], normal};
+		}
+		for (uint32_t corner = 1; corner + 1 < face.corner_count; ++corner) {
+			mesh.indices[index_count++] = first;
+			mesh.indices[index_count++] = first + corner;
+			mesh.indices[index_count++] = first + corner + 1;
+		}
+	}
+	return mesh;
+}
 
 // Матрицы хранятся по столбцам, как mat4 в GLSL. elements[column*4+row]
 // адресует элемент в строке row и столбце column; транспонировать
@@ -81,9 +112,19 @@ struct Matrix4 {
 	float elements[16]{};
 };
 
-struct GlobalUniforms {
-	Matrix4 matrix;
+// Матрицы и группы из четырёх float соответствуют std140 в обоих шейдерах.
+struct alignas(16) GlobalUniforms {
+	Matrix4 model;
+	Matrix4 view_projection;
+	float camera_position[4];
+	float camera_backward_and_orthographic[4];
+	float direction_to_light[4];
+	float light_color_and_intensity[4];
+	float ambient_color_and_intensity[4];
+	float albedo[4];
+	float specular_color_and_shininess[4];
 };
+static_assert(sizeof(GlobalUniforms) == 240);
 
 VkBuffer vk_vertex_buffer = VK_NULL_HANDLE;
 VmaAllocation vma_vertex_buffer_allocation = VK_NULL_HANDLE; // буфер вершин и выделенная под него память
@@ -93,7 +134,7 @@ VmaAllocation vma_index_buffer_allocation = VK_NULL_HANDLE;// буфер индексов
 
 VkBuffer vk_uniform_buffer = VK_NULL_HANDLE;
 VmaAllocation vma_uniform_buffer_allocation = VK_NULL_HANDLE;
-GlobalUniforms* vk_uniform_buffer_memory = nullptr; // буфер матрицы, выделенная память и указатель, через который процессор записывает матрицу
+void* vk_uniform_buffer_memory = nullptr;
 
 VkDescriptorSetLayout vk_descriptor_set_layout = VK_NULL_HANDLE; // описание того, какие данные ожидает шейдер
 VkDescriptorPool vk_descriptor_pool = VK_NULL_HANDLE; // источник, из которого выделяется набор дескрипторов
@@ -102,10 +143,25 @@ VkDescriptorSet vk_descriptor_set = VK_NULL_HANDLE; // конкретная связь шейдера 
 VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE; // описание интерфейса конвейера, включая дескрипторы
 VkPipeline vk_pipeline = VK_NULL_HANDLE; // готовые настройки рисования
 
-float rotation_x = 0.35f;
-float rotation_y = 0.55f;
+float rotation_x = -0.10f;
+float rotation_y = 0.14f;
 bool orthographic_projection = false;
-double previous_time = 0.0;// Это состояние программы: два начальных угла поворота, выбранный тип проекции и время прошлого кадра. false означает, что вначале включена перспектива.
+double previous_time = 0.0;
+
+float camera_position[] = {0.0f, 0.0f, 4.5f};
+float camera_pitch_yaw_roll[] = {0.0f, 0.0f, 0.0f};
+float camera_fov = 50.0f;
+float ortho_half_height = 2.0f;
+
+float light_azimuth = 20.0f;
+float light_elevation = 35.0f;
+float light_color[] = {1.0f, 0.96f, 0.90f};
+float light_intensity = 0.9f;
+float ambient_color[] = {1.0f, 1.0f, 1.0f};
+float ambient_intensity = 0.18f;
+float albedo[] = {0.16f, 0.42f, 0.70f};
+float specular_color[] = {0.65f, 0.65f, 0.65f};
+float shininess = 32.0f;
 
 // ****************************************Функции для матриц***********************************************
 
@@ -156,6 +212,15 @@ Matrix4 rotationY(float angle) {
 	result.elements[10] = std::cos(angle);
 	return result;
 } // аналогично
+
+Matrix4 rotationZ(float angle) {
+	Matrix4 result = identityMatrix();
+	result.elements[0] = std::cos(angle);
+	result.elements[1] = std::sin(angle);
+	result.elements[4] = -std::sin(angle);
+	result.elements[5] = std::cos(angle);
+	return result;
+}
 
 Matrix4 perspective(float fov, float aspect, float near_plane, float far_plane) {
 	Matrix4 result;
@@ -220,13 +285,14 @@ VkShaderModule loadShaderModule(const char path[]) {
 
 bool initialize() {
 	auto& context = graphics::internal::context;
+	const Mesh mesh = makeMesh();
 
-	// Вершинный буфер хранит 12 структур Vertex. VMA выделяет память,
+	// Вершинный буфер хранит позиции и нормали. VMA выделяет память,
 // доступную CPU, и сразу отображает её: pMappedData используется
 // для memcpy. После копирования flush делает запись видимой GPU.
 	const VkBufferCreateInfo vertex_buffer_info = {
 		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-		.size = sizeof(vertices),
+		.size = sizeof(mesh.vertices),
 		.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
 		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
 	};
@@ -242,15 +308,15 @@ bool initialize() {
 		std::cerr << "Failed to create vertex buffer\n";
 		return false;
 	}
-	std::memcpy(vertex_memory_info.pMappedData, vertices, sizeof(vertices));
-	vmaFlushAllocation(context.allocator, vma_vertex_buffer_allocation, 0, sizeof(vertices));
+	std::memcpy(vertex_memory_info.pMappedData, mesh.vertices.data(), sizeof(mesh.vertices));
+	vmaFlushAllocation(context.allocator, vma_vertex_buffer_allocation, 0, sizeof(mesh.vertices));
 
 	// Индексный буфер создаётся отдельно, потому что vkCmdDrawIndexed
 // читает номера вершин как uint32_t. Одна вершина может участвовать
 // в нескольких треугольниках, не дублируясь в вершинном буфере.
 	const VkBufferCreateInfo index_buffer_info = {
 		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-		.size = sizeof(indices),
+		.size = sizeof(mesh.indices),
 		.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
 		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
 	};
@@ -267,10 +333,10 @@ bool initialize() {
 		shutdown();
 		return false;
 	}
-	std::memcpy(index_memory_info.pMappedData, indices, sizeof(indices));
-	vmaFlushAllocation(context.allocator, vma_index_buffer_allocation, 0, sizeof(indices));
+	std::memcpy(index_memory_info.pMappedData, mesh.indices.data(), sizeof(mesh.indices));
+	vmaFlushAllocation(context.allocator, vma_index_buffer_allocation, 0, sizeof(mesh.indices));
 
-	// Uniform-буфер содержит одну матрицу MVP для всего объекта. Память
+	// Uniform-буфер содержит матрицы и настройки сцены. Память
 // остаётся отображённой на протяжении работы программы, но обновлять
 // её можно только после завершения чтения предыдущим кадром GPU.
 	const VkBufferCreateInfo uniform_buffer_info = {
@@ -292,18 +358,16 @@ bool initialize() {
 		shutdown();
 		return false;
 	}
-	vk_uniform_buffer_memory = static_cast<GlobalUniforms*>(uniform_memory_info.pMappedData);
+	vk_uniform_buffer_memory = uniform_memory_info.pMappedData;
 
 // *************************************************** initialize(): дескриптор ***********************************************
 
-	// DescriptorSetLayout описывает binding 0: один uniform-буфер,
-// доступный вершинному шейдеру. Номер совпадает с set=0, binding=0
-// в файле truncated_tetrahedron.vert.
+	// Обе стадии читают один uniform-буфер в set 0, binding 0.
 	const VkDescriptorSetLayoutBinding descriptor_binding = {
 		.binding = 0,
 		.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
 		.descriptorCount = 1,
-		.stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+		.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 	};
 	const VkDescriptorSetLayoutCreateInfo descriptor_layout_info = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -319,7 +383,7 @@ bool initialize() {
 
 	// Pool выделяет один набор дескрипторов для единственного объекта.
 // vkUpdateDescriptorSets связывает этот набор с уже созданным
-// uniform-буфером, чтобы шейдер мог читать текущую матрицу MVP.
+// uniform-буфером, чтобы шейдеры могли читать данные текущего кадра.
 	const VkDescriptorPoolSize descriptor_pool_size = {
 		.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
 		.descriptorCount = 1,
@@ -399,7 +463,7 @@ bool initialize() {
 	};
 
 	// Binding задаёт шаг между вершинами sizeof(Vertex). Два атрибута
-// указывают смещения position и color; их форматы и location
+// указывают смещения position и normal; их форматы и location
 // должны совпадать с объявлениями входов вершинного шейдера.
 	const VkVertexInputBindingDescription vertex_binding = {
 		.binding = 0,
@@ -417,7 +481,7 @@ bool initialize() {
 			.location = 1,
 			.binding = 0,
 			.format = VK_FORMAT_R32G32B32_SFLOAT,
-			.offset = offsetof(Vertex, color),
+			.offset = offsetof(Vertex, normal),
 		},
 	};
 	const VkPipelineVertexInputStateCreateInfo vertex_input = {
@@ -479,7 +543,7 @@ const VkDynamicState dynamic_states[] = {
 	};
 
 	// PipelineLayout фиксирует интерфейс ресурсов для шейдеров:
-// единственный набор дескрипторов с матрицей MVP в binding 0.
+// единственный набор дескрипторов с uniform-буфером в binding 0.
 	const VkPipelineLayoutCreateInfo pipeline_layout_info = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
 		.setLayoutCount = 1,
@@ -582,15 +646,36 @@ void update(double time) {
 		}
 	}
 
-	// Панель только показывает состояние и подсказки. Матрица и запись
-	// в память GPU выполняются в render() после ожидания fence в prepare().
-	ImGui::Begin("CG Lab #1");
-	ImGui::TextUnformatted("Variant 4: truncated regular tetrahedron");
-	ImGui::TextUnformatted("12 vertices, 4 triangles, 4 hexagons");
-	ImGui::Separator();
-	ImGui::TextUnformatted("W/A/S/D - rotate");
-	ImGui::TextUnformatted("P - change projection");
-	ImGui::Text("Projection: %s", orthographic_projection ? "orthographic" : "perspective");
+	ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize(ImVec2(380.0f, 0.0f), ImGuiCond_FirstUseEver);
+	ImGui::Begin("Camera and Lighting");
+	ImGui::TextUnformatted("W/A/S/D: rotate model   P: switch projection");
+	constexpr ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
+	if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::DragFloat3("Position (X/Y/Z)", camera_position, 0.025f);
+		ImGui::DragFloat3("Pitch/Yaw/Roll", camera_pitch_yaw_roll, 0.25f, 0.0f, 0.0f, "%.1f deg");
+		ImGui::Checkbox("Orthographic", &orthographic_projection);
+		if (orthographic_projection) {
+			ImGui::SliderFloat("Half-height", &ortho_half_height, 0.5f, 8.0f, "%.2f", clamp);
+		} else {
+			ImGui::SliderFloat("Vertical FOV", &camera_fov, 15.0f, 120.0f, "%.0f deg", clamp);
+		}
+	}
+	if (ImGui::CollapsingHeader("Directional light", ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::SliderFloat("Azimuth", &light_azimuth, -180.0f, 180.0f, "%.0f deg", clamp);
+		ImGui::SliderFloat("Elevation", &light_elevation, -90.0f, 90.0f, "%.0f deg", clamp);
+		ImGui::ColorEdit3("Light color", light_color);
+		ImGui::SliderFloat("Light intensity", &light_intensity, 0.0f, 2.0f, "%.2f", clamp);
+	}
+	if (ImGui::CollapsingHeader("Ambient light", ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::ColorEdit3("Ambient color", ambient_color);
+		ImGui::SliderFloat("Intensity##ambient", &ambient_intensity, 0.0f, 1.0f, "%.2f", clamp);
+	}
+	if (ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::ColorEdit3("Albedo", albedo);
+		ImGui::ColorEdit3("Specular color", specular_color);
+		ImGui::SliderFloat("Shininess", &shininess, 1.0f, 128.0f, "%.0f", clamp);
+	}
 	ImGui::End();
 }
 
@@ -604,15 +689,39 @@ void render(const graphics::internal::FrameData& fd) {
 	const float aspect = static_cast<float>(context.swapchain_extent.width) /
 		static_cast<float>(context.swapchain_extent.height);
 	const Matrix4 model = multiply(rotationY(rotation_y), rotationX(rotation_x));
-	const Matrix4 view = translation(0.0f, 0.0f, -4.5f);
+	const float pitch = camera_pitch_yaw_roll[0] * radians_per_degree;
+	const float yaw = camera_pitch_yaw_roll[1] * radians_per_degree;
+	const float roll = camera_pitch_yaw_roll[2] * radians_per_degree;
+	const Matrix4 inverse_camera_rotation = multiply(rotationZ(-roll),
+		multiply(rotationX(-pitch), rotationY(-yaw)));
+	const Matrix4 view = multiply(inverse_camera_rotation,
+		translation(-camera_position[0], -camera_position[1], -camera_position[2]));
 	const Matrix4 projection = orthographic_projection
-		? orthographic(2.0f, aspect, 0.1f, 100.0f)
-		: perspective(50.0f * pi / 180.0f, aspect, 0.1f, 100.0f);
+		? orthographic(ortho_half_height, aspect, 0.1f, 100.0f)
+		: perspective(camera_fov * radians_per_degree, aspect, 0.1f, 100.0f);
 
-	// Вершина преобразуется справа налево: сначала модельный поворот,
-	// затем перенос в координаты камеры, затем проекция. Запись в
-	// отображённую память завершается flush для видимости на GPU.
-	vk_uniform_buffer_memory->matrix = multiply(projection, multiply(view, model));
+	const float azimuth = light_azimuth * radians_per_degree;
+	const float elevation = light_elevation * radians_per_degree;
+	const float horizontal = std::cos(elevation);
+	const GlobalUniforms uniforms = {
+		.model = model,
+		.view_projection = multiply(projection, view),
+		.camera_position = {camera_position[0], camera_position[1], camera_position[2], 0.0f},
+		// Третья строка обратного поворота совпадает с осью +Z камеры в мире.
+		.camera_backward_and_orthographic = {
+			inverse_camera_rotation.elements[2], inverse_camera_rotation.elements[6],
+			inverse_camera_rotation.elements[10], orthographic_projection ? 1.0f : 0.0f,
+		},
+		.direction_to_light = {horizontal * std::sin(azimuth), std::sin(elevation),
+			horizontal * std::cos(azimuth), 0.0f},
+		.light_color_and_intensity = {light_color[0], light_color[1], light_color[2], light_intensity},
+		.ambient_color_and_intensity = {
+			ambient_color[0], ambient_color[1], ambient_color[2], ambient_intensity,
+		},
+		.albedo = {albedo[0], albedo[1], albedo[2], 0.0f},
+		.specular_color_and_shininess = {specular_color[0], specular_color[1], specular_color[2], shininess},
+	};
+	std::memcpy(vk_uniform_buffer_memory, &uniforms, sizeof(uniforms));
 	vmaFlushAllocation(context.allocator, vma_uniform_buffer_allocation,
 				   0, sizeof(GlobalUniforms));
 
@@ -656,7 +765,7 @@ void render(const graphics::internal::FrameData& fd) {
 	vkCmdSetScissor(fd.command_buffer, 0, 1, &scissor);
 
 	// Команда отрисовки использует четыре связанных ресурса: буфер
-	// вершин, буфер индексов, набор дескрипторов с MVP и pipeline.
+	// вершин, буфер индексов, набор дескрипторов и pipeline.
 	// vkCmdDrawIndexed читает все 60 индексов и рисует один объект.
 	const VkDeviceSize vertex_buffer_offset = 0;
 	vkCmdBindVertexBuffers(fd.command_buffer, 0, 1,
@@ -665,8 +774,7 @@ void render(const graphics::internal::FrameData& fd) {
 	vkCmdBindDescriptorSets(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 						vk_pipeline_layout, 0, 1, &vk_descriptor_set, 0, nullptr);
 	vkCmdBindPipeline(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_pipeline);
-	vkCmdDrawIndexed(fd.command_buffer,
-		static_cast<uint32_t>(sizeof(indices) / sizeof(indices[0])), 1, 0, 0, 0);
+	vkCmdDrawIndexed(fd.command_buffer, mesh_index_count, 1, 0, 0, 0);
 
 	vkCmdEndRenderPass(fd.command_buffer);
 	vkEndCommandBuffer(fd.command_buffer);

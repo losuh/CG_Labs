@@ -1,26 +1,27 @@
 #version 450 core
 
-// Атрибуты одной вершины поступают из VkBuffer. location 0 читает
-// три координаты position, location 1 - три компоненты цвета RGB;
-// их смещения и шаг заданы в VkVertexInputAttributeDescription.
 layout(location = 0) in vec3 in_position;
-layout(location = 1) in vec3 in_color;
+layout(location = 1) in vec3 in_normal;
 
-// binding 0 соответствует VkDescriptorSetLayoutBinding в application.cpp.
-// Матрица уже содержит model, view и projection в нужном порядке.
 layout(std140, set = 0, binding = 0) uniform GlobalUniforms {
-    mat4 mvp;
-} global_uniforms;
+    mat4 model;
+    mat4 view_projection;
+    vec4 camera_position;
+    vec4 camera_backward_and_orthographic;
+    vec4 direction_to_light;
+    vec4 light_color_and_intensity;
+    vec4 ambient_color_and_intensity;
+    vec4 albedo;
+    vec4 specular_color_and_shininess;
+} scene;
 
-// flat запрещает смешивать цвета вершин внутри треугольника. Цвет
-// берётся из его первой вершины, выбранной в массиве индексов.
-layout(location = 0) flat out vec3 out_color;
+layout(location = 0) out vec3 world_position;
+layout(location = 1) flat out vec3 world_normal;
 
 void main() {
-    // Однородная координата 1 позволяет матрице MVP выполнять перенос.
-    // Результат находится в clip space; деление на w, отсечение и перевод
-    // в координаты окна затем выполняет графический конвейер Vulkan.
-    gl_Position = global_uniforms.mvp * vec4(in_position, 1.0);
-    // Цвет передаётся следующей стадии вместе с выходом вершины.
-    out_color = in_color;
+    vec4 position = scene.model * vec4(in_position, 1.0);
+    world_position = position.xyz;
+    // Матрица модели содержит только повороты.
+    world_normal = mat3(scene.model) * in_normal;
+    gl_Position = scene.view_projection * position;
 }
